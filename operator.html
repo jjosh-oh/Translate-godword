@@ -366,7 +366,7 @@
       <div id="mapping-weekly-wrap" hidden style="margin-top:10px; padding-top:9px; border-top:1px solid var(--border);">
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-size:11px; color:var(--warn);">이번 주만 쓰는 것 · <span id="mapping-weekly-count">0</span>개</span>
-          <button class="btn btn-gray" onclick="clearWeeklyMapping()" style="font-size:11px; padding:4px 9px;">✕ 이번 주 것 비우기</button>
+          <button class="btn btn-gray" onclick="clearWeeklyMapping(this)" style="font-size:11px; padding:4px 9px;">✕ 이번 주 것 비우기</button>
         </div>
         <div id="mapping-weekly-list" style="margin-top:7px; display:flex; flex-wrap:wrap; gap:6px;"></div>
       </div>
@@ -884,7 +884,7 @@
       del.style.cssText = "font-size:11px; padding:3px 8px; flex-shrink:0; color:#ff7a7a;";
       del.textContent = T("삭제");
       del.onclick = function () {
-        if (confirm('"' + it.k + " → " + it.v + '" 를 지웁니다.')) removeMapping(it.k);
+        armConfirm(del, function () { removeMapping(it.k); });
       };
       row.appendChild(del);
       box.appendChild(row);
@@ -1072,8 +1072,38 @@
     });
   }
 
-  async function clearWeeklyMapping() {
-    if (!confirm(T("이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다."))) return;
+  // 확인을 confirm() 창으로 받지 않는다. confirm 창이 떠 있는 동안에는 화면의 스크립트가
+  // 통째로 멈추는데, 마이크 소리를 보내는 것(createScriptProcessor)도 같은 곳에서 돌아
+  // 그동안 소리가 서버로 가지 않는다. 2026-12-13 1부 설교 중 대응표 17개를 지우는 2분 동안
+  // "음성이 2초 동안 오지 않았습니다"가 8번 나고 자막이 끊겼다.
+  // 대신 버튼을 한 번 누르면 "한 번 더 누르면 삭제"로 바뀌고, 4초 안에 다시 눌러야 지운다.
+  function armConfirm(btn, action) {
+    if (btn.dataset.armed === "1") {
+      clearTimeout(btn._armTimer);
+      btn.dataset.armed = "";
+      btn.textContent = btn._armLabel;
+      btn.style.background = btn._armBg;
+      action();
+      return;
+    }
+    btn._armLabel = btn.textContent;
+    btn._armBg = btn.style.background;
+    btn.dataset.armed = "1";
+    btn.textContent = T("한 번 더 누르면 삭제");
+    btn.style.background = "#5a1f1f";
+    btn._armTimer = setTimeout(function () {
+      btn.dataset.armed = "";
+      btn.textContent = btn._armLabel;
+      btn.style.background = btn._armBg;
+    }, 4000);
+  }
+
+  function clearWeeklyMapping(btn) {
+    // 두 번 눌러야 비운다 (confirm 창은 마이크를 멈추므로 쓰지 않는다)
+    armConfirm(btn, doClearWeeklyMapping);
+  }
+
+  async function doClearWeeklyMapping() {
     try {
       const res = await fetch("/clear-weekly-mapping", { method: "POST" });
       renderMapping(await res.json());
@@ -1549,7 +1579,8 @@
   "문법·숫자 문제 — 대응표로는 해결되지 않습니다": "Grammar/number issue — a map entry won't fix this",
   "문장이 길어 대응표에는 넣지 않습니다 — 눈으로만 확인하세요": "Too long for the map — just note it",
   "근거를 확인하지 못했습니다 — 직접 들어보고 판단하세요": "Evidence not verified — listen and judge yourself",
-  "이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다.": "This clears this week's entries. The fixed map stays."
+  "이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다.": "This clears this week's entries. The fixed map stays.",
+  "한 번 더 누르면 삭제": "Tap again to delete"
 };
   const I18N_SKIP = ["input-preview", "output-preview", "mapping-list",
                      "mapping-weekly-list", "review-list", "qr-link",

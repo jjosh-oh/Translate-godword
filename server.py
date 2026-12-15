@@ -438,6 +438,98 @@ def _log_translation(src, out, usage=None, warn=None, total=0.0, fixes=None):
         pass
 
 
+class OutputCleaner:
+    """번역 결과를 화면에 내보내기 전에 거르는 장치.
+
+    Claude가 드물게 번역 대신 엉뚱한 것을 낸다. 실제로 교인 화면에 나간 것:
+      - '<translation>…</translation>' 태그로 감싼 번역 (12/13 1부 등 3건)
+      - 'translated' 한 낱말 (12/13 1부, 정상 한국어 문장에서)
+      - '[No translatable content …]', '(Awaiting the text to translate.)' 같은 괄호 설명
+      - "I'm ready to translate. Please provide the Korean text." 같은 안내문
+    번역은 조각마다 바로 흘려 보내므로(첫 글자 1초 안팎), 다 받은 뒤에 고치면 이미 늦다.
+    그래서 처음 HOLD 글자만 붙잡아 두고 보고, 수상하게 시작하면 끝까지 붙잡아 판정한다.
+    정상이면 그때부터는 받는 대로 내보낸다(태그만 그 자리에서 지운다).
+
+    쓰는 법: feed(조각) → 지금 내보낼 글자, finish() → (남은 글자, 버려야 하는가)
+    버려야 하면 그때까지 아무것도 내보내지 않은 상태이므로 다시 번역하면 된다.
+    """
+    HOLD = 24
+    _TAG = re.compile(r"</?\s*(translation|translated|output|answer|result|text)\s*>", re.I)
+    # 이렇게 시작하면 끝까지 붙잡아 두고 본다 (정상 번역이면 끝나고 한꺼번에 나간다)
+    _SUSPECT = re.compile(
+        r"^\s*(\[|\(|<|translat|i'?m (ready|sorry)|i am (ready|sorry)|sorry|"
+        r"please provide|could you (please )?provide|there('s| is) no (text|korean|english|input))",
+        re.I)
+    # 번역이 아니라 Claude가 우리에게 하는 말
+    _META = re.compile(
+        r"ready to translate|please provide the (korean|english|text|sentence)|"
+        r"(text|sentence) you('d| would)? like (me )?to translate|text you provided|"
+        r"no (korean |english )?text (for me |was )?(to translate|provided)|"
+        r"awaiting (the )?text|no translatable",
+        re.I)
+    _WORDS = {"translated", "translation", "translate"}
+
+    def __init__(self, source_text):
+        self.src = source_text or ""
+        self.raw = ""        # 받은 그대로 (로그용)
+        self.buf = ""        # 아직 내보내지 않은 글자
+        self.sent = ""       # 이미 내보낸 글자 (태그 지운 것)
+        self.flowing = False  # True면 받는 대로 내보내는 중
+
+    def _strip_tags(self, s):
+        return self._TAG.sub("", s)
+
+    def feed(self, chunk):
+        self.raw += chunk
+        self.buf += chunk
+        if not self.flowing:
+            if len(self.buf) < self.HOLD or self._SUSPECT.search(self.buf):
+                return ""
+            self.flowing = True
+        # 태그가 조각 사이에 걸칠 수 있으니 닫히지 않은 '<' 뒤는 남겨 둔다
+        cut = len(self.buf)
+        lt = self.buf.rfind("<")
+        if lt != -1 and ">" not in self.buf[lt:] and len(self.buf) - lt < 20:
+            cut = lt
+        out, self.buf = self._strip_tags(self.buf[:cut]), self.buf[cut:]
+        if not self.sent:
+            out = out.lstrip()
+        self.sent += out
+        return out
+
+    def is_junk(self, s):
+        t = s.strip()
+        if not t:
+            return True
+        if self._META.search(t):
+            return True
+        # 통째로 괄호에 든 출력 — 번역이 아니라 설명이다
+        if re.fullmatch(r"[\[(].*[\])][.!?]?", t, re.S):
+            return True
+        # 긴 한국어 문장에 'translated' 한 낱말
+        if (t.lower().strip(" .!?\"'") in self._WORDS
+                and len(re.findall(r"[가-힣]", self.src)) >= 6):
+            return True
+        return False
+
+    def finish(self):
+        """(마저 내보낼 글자, 버려야 하는가)"""
+        rest = self._strip_tags(self.buf)
+        self.buf = ""
+        if self.flowing:
+            self.sent += rest
+            return rest, False
+        whole = rest.strip()
+        if self.is_junk(whole):
+            return "", True
+        self.sent = whole
+        return whole, False
+
+    @property
+    def text(self):
+        return self.sent.strip()
+
+
 def translate_and_stream(text: str, target_lang: str, source_lang: str, is_primary: bool = True, context: str = ""):
     global last_output
     # 인식 교정(한글 → 한글)은 번역 전에 글자를 바꿔 넣는다
@@ -454,7 +546,13 @@ def translate_and_stream(text: str, target_lang: str, source_lang: str, is_prima
     # 번역 대응표가 있으면 프롬프트에 추가
     mapping_text = ""
     # 값이 한글인 항목은 위에서 이미 글자를 바꿨으므로 프롬프트에 넣지 않는다
-    _mapping = {k: v for k, v in effective_mapping().items() if not _HANGUL.search(v)}
+    # 그 문장에 실제로 들어 있는 항목만 넣는다. 전체를 넣으면 대응표가 쌓일수록
+    # 문장마다 요금이 오르고(500개면 예배당 $23), 문장에 없는 항목을 엉뚱한 낱말에
+    # 갖다 붙이기도 했다(10/25 '김도한=Dowan Kim' 때문에 '도원(돈)'이 'Dowan'으로 나감).
+    # 띄어쓰기는 무시하고 찾는다(인식기가 '새로운 개혁교회'·'새로운개혁 교회'처럼 들쭉날쭉 띄움).
+    _flat = re.sub(r"\s", "", text).lower()
+    _mapping = {k: v for k, v in effective_mapping().items()
+                if not _HANGUL.search(v) and re.sub(r"\s", "", k).lower() in _flat}
     if _mapping:
         pairs = "\n".join(f"  {k} → {v}" for k, v in _mapping.items())
         mapping_text = (
@@ -499,28 +597,50 @@ def translate_and_stream(text: str, target_lang: str, source_lang: str, is_prima
     # 출력 폭주 방지: 입력 길이에 비례한 상한(최소 256, 최대 1024 토큰)
     max_out = max(256, min(1024, len(text) * 4))
 
-    result = []
-    usage = None
-    with client.messages.stream(
-        model="claude-opus-4-8",
-        max_tokens=max_out,
-        system=system,
-        messages=[{"role": "user", "content": text}],
-    ) as stream:
-        for chunk in stream.text_stream:
-            result.append(chunk)
-            hub.publish(target_lang, chunk, is_primary)
+    # 엉뚱한 출력(태그·안내문·'translated' 등)은 OutputCleaner가 걸러 화면에 내보내지 않고
+    # 한 번 다시 번역한다. 두 번 다 엉뚱하면 그 문장은 자막에 내보내지 않는다.
+    out, usage, warn, total = "", None, None, 0.0
+    for attempt in (1, 2):
+        cleaner = OutputCleaner(text)
+        usage = None
+        with client.messages.stream(
+            model="claude-opus-4-8",
+            max_tokens=max_out,
+            system=system,
+            messages=[{"role": "user", "content": text}],
+        ) as stream:
+            for chunk in stream.text_stream:
+                piece = cleaner.feed(chunk)
+                if piece:
+                    hub.publish(target_lang, piece, is_primary)
+                    if is_primary:
+                        operator_queue.put(("output_chunk", piece))
+            try:
+                usage = stream.get_final_message().usage
+            except Exception:
+                usage = None
+        rest, junk = cleaner.finish()
+        if rest:
+            hub.publish(target_lang, rest, is_primary)
             if is_primary:
-                operator_queue.put(("output_chunk", chunk))
-        try:
-            usage = stream.get_final_message().usage
-        except Exception:
-            usage = None
+                operator_queue.put(("output_chunk", rest))
+        # 비용은 모든 언어를 합산한다 (버린 시도도 요금은 나간다)
+        warn, total = _track_cost(usage)
+        if cleaner.raw.strip() != cleaner.text:
+            _log_diag("out_clean_%s" % target_lang,
+                      "번역 출력 정리(%s): %r → %s" % (
+                          target_lang, cleaner.raw[:80],
+                          "버림" if junk else repr(cleaner.text[:80])), min_gap=0)
+        if not junk:
+            out = cleaner.text
+            break
+        if attempt == 2:
+            _log_diag("out_drop_%s" % target_lang,
+                      "두 번 다 엉뚱해 이 문장은 자막에 내보내지 않음(%s): %s"
+                      % (target_lang, text[:60]), min_gap=0)
 
-    out = "".join(result)
     hub.publish(target_lang, "__done__", is_primary)
-    # 비용은 모든 언어를 합산하고, 로그 줄은 대표 언어에만 남긴다
-    warn, total = _track_cost(usage)
+    # 로그 줄은 대표 언어에만 남긴다
     if warn:
         # print는 창 없는 .exe에서 사라진다. 예배 중에 바로 보이도록
         # 운영자 화면으로 보낸다. (로그.txt에도 남는다)
@@ -1708,6 +1828,20 @@ def _save_mapping():
             f.write(f"{k}={v}\n")
 
 
+def _log_mapping(msg):
+    """대응표가 바뀔 때마다 로그.txt에 한 줄 남긴다.
+    예배 중에 대응표가 갑자기 줄어든 적이 두 번 있었는데(11/01, 12/13 19개→2개)
+    누가 어디서 바꿨는지 알 길이 없었다."""
+    try:
+        import datetime
+        with open(os.path.join(APP_DIR, "로그.txt"), "a", encoding="utf-8") as f:
+            f.write("[%s] 대응표: %s (고정 %d개 · 이번 주 %d개)\n" % (
+                datetime.datetime.now().strftime("%H:%M:%S"), msg,
+                len(translation_mapping), len(weekly_mapping)))
+    except Exception:
+        pass
+
+
 def _mapping_payload():
     items = [{"k": k, "v": v} for k, v in translation_mapping.items()]
     weekly = [{"k": k, "v": v} for k, v in weekly_mapping.items()]
@@ -1725,6 +1859,7 @@ def upload_mapping():
         return jsonify({"error": "파일이 없습니다."}), 400
     try:
         text = _extract_text(file)
+        n = 0
         for line in text.splitlines():
             line = line.strip()
             if "=" in line and line:
@@ -1732,7 +1867,9 @@ def upload_mapping():
                 k, v = k.strip(), v.strip()
                 if k and v:
                     translation_mapping[k] = v
+                    n += 1
         _save_mapping()
+        _log_mapping("파일 업로드로 고정에 %d개 넣음 (%s)" % (n, file.filename or ""))
         return jsonify(_mapping_payload())
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1747,8 +1884,11 @@ def add_mapping():
     v = (data.get("english") or "").strip()
     if not k or not v:
         return jsonify({"error": "단어와 번역을 모두 입력하세요."}), 400
+    old = translation_mapping.get(k)
     translation_mapping[k] = v
     _save_mapping()
+    _log_mapping("고정 %s %s=%s" % ("수정" if old is not None else "추가", k, v)
+                 + (" (전: %s)" % old if old is not None and old != v else ""))
     return jsonify(_mapping_payload())
 
 
@@ -1759,8 +1899,9 @@ def remove_mapping():
     data = request.get_json(force=True)
     k = (data.get("korean") or "").strip()
     if k in translation_mapping:
-        del translation_mapping[k]
+        v = translation_mapping.pop(k)
         _save_mapping()
+        _log_mapping("고정 삭제 %s=%s" % (k, v))
     return jsonify(_mapping_payload())
 
 
@@ -1774,6 +1915,7 @@ def add_weekly_mapping():
         return jsonify({"error": "단어와 번역을 모두 입력하세요."}), 400
     weekly_mapping[k] = v
     _save_weekly_mapping()
+    _log_mapping("이번 주 추가 %s=%s" % (k, v))
     return jsonify(_mapping_payload())
 
 
@@ -1783,16 +1925,19 @@ def remove_weekly_mapping():
     data = request.get_json(force=True)
     k = (data.get("korean") or "").strip()
     if k in weekly_mapping:
-        del weekly_mapping[k]
+        v = weekly_mapping.pop(k)
         _save_weekly_mapping()
+        _log_mapping("이번 주 삭제 %s=%s" % (k, v))
     return jsonify(_mapping_payload())
 
 
 @app.route("/clear-weekly-mapping", methods=["POST"])
 def clear_weekly_mapping():
     """그날 것을 전부 비운다. 고정 대응표(mapping.txt)는 건드리지 않는다."""
+    n = len(weekly_mapping)
     weekly_mapping.clear()
     _save_weekly_mapping()
+    _log_mapping("이번 주 %d개 모두 비움" % n)
     return jsonify(_mapping_payload())
 
 
