@@ -366,7 +366,7 @@
       <div id="mapping-weekly-wrap" hidden style="margin-top:10px; padding-top:9px; border-top:1px solid var(--border);">
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-size:11px; color:var(--warn);">이번 주만 쓰는 것 · <span id="mapping-weekly-count">0</span>개</span>
-          <button class="btn btn-gray" onclick="clearWeeklyMapping()" style="font-size:11px; padding:4px 9px;">✕ 이번 주 것 비우기</button>
+          <button class="btn btn-gray" onclick="clearWeeklyMapping(this)" style="font-size:11px; padding:4px 9px;">✕ 이번 주 것 비우기</button>
         </div>
         <div id="mapping-weekly-list" style="margin-top:7px; display:flex; flex-wrap:wrap; gap:6px;"></div>
       </div>
@@ -429,8 +429,13 @@
           <option value="fr-FR">프랑스어 (Français)</option>
           <option value="de-DE">독일어 (Deutsch)</option>
         </select>
-        <span>→</span>
-        <select id="target-lang-display" onchange="applySettings()">
+        <!-- 한국어 ↔ 영어 바꾸기: 원어와 송출 언어를 한 번에 바꾼다 (성탄예배처럼 번갈아 말할 때) -->
+        <div style="display:flex; flex-direction:column; align-items:center; gap:2px;">
+          <button class="btn btn-gray" id="koen-btn" onclick="switchKoEn()" title="한국어 ↔ 영어 바꾸기"
+                  style="font-size:14px; padding:2px 9px; line-height:1.2;">⇄</button>
+          <span>→</span>
+        </div>
+        <select id="target-lang-display" onchange="applySettings(); updateKoEnButton()">
           <option value="English">영어 (English)</option>
           <option value="Korean">한국어</option>
           <option value="Japanese">일본어 (日本語)</option>
@@ -722,6 +727,7 @@
     document.getElementById("delay").value = s.delay;
     document.getElementById("delay-val").textContent = s.delay + "s";
     document.getElementById("target-lang-display").value = s.target_lang;
+    updateKoEnButton();
     if (s.stt_engine) document.getElementById("stt-engine").value = s.stt_engine;
     if ("voice" in s) document.getElementById("voice-toggle").checked = !!s.voice;
   }
@@ -884,7 +890,7 @@
       del.style.cssText = "font-size:11px; padding:3px 8px; flex-shrink:0; color:#ff7a7a;";
       del.textContent = T("삭제");
       del.onclick = function () {
-        if (confirm('"' + it.k + " → " + it.v + '" 를 지웁니다.')) removeMapping(it.k);
+        armConfirm(del, function () { removeMapping(it.k); });
       };
       row.appendChild(del);
       box.appendChild(row);
@@ -1072,8 +1078,38 @@
     });
   }
 
-  async function clearWeeklyMapping() {
-    if (!confirm(T("이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다."))) return;
+  // 확인을 confirm() 창으로 받지 않는다. confirm 창이 떠 있는 동안에는 화면의 스크립트가
+  // 통째로 멈추는데, 마이크 소리를 보내는 것(createScriptProcessor)도 같은 곳에서 돌아
+  // 그동안 소리가 서버로 가지 않는다. 2026-12-13 1부 설교 중 대응표 17개를 지우는 2분 동안
+  // "음성이 2초 동안 오지 않았습니다"가 8번 나고 자막이 끊겼다.
+  // 대신 버튼을 한 번 누르면 "한 번 더 누르면 삭제"로 바뀌고, 4초 안에 다시 눌러야 지운다.
+  function armConfirm(btn, action) {
+    if (btn.dataset.armed === "1") {
+      clearTimeout(btn._armTimer);
+      btn.dataset.armed = "";
+      btn.textContent = btn._armLabel;
+      btn.style.background = btn._armBg;
+      action();
+      return;
+    }
+    btn._armLabel = btn.textContent;
+    btn._armBg = btn.style.background;
+    btn.dataset.armed = "1";
+    btn.textContent = T("한 번 더 누르면 삭제");
+    btn.style.background = "#5a1f1f";
+    btn._armTimer = setTimeout(function () {
+      btn.dataset.armed = "";
+      btn.textContent = btn._armLabel;
+      btn.style.background = btn._armBg;
+    }, 4000);
+  }
+
+  function clearWeeklyMapping(btn) {
+    // 두 번 눌러야 비운다 (confirm 창은 마이크를 멈추므로 쓰지 않는다)
+    armConfirm(btn, doClearWeeklyMapping);
+  }
+
+  async function doClearWeeklyMapping() {
     try {
       const res = await fetch("/clear-weekly-mapping", { method: "POST" });
       renderMapping(await res.json());
@@ -1452,7 +1488,59 @@
     setCardState("card-preview", null);
   }
 
+  // ── 한국어 ↔ 영어 스위치 ──
+  // 원어(마이크)와 송출 언어는 선택 상자가 따로라 둘 다 바꿔야 한다. 하나를 빠뜨리면
+  // 영어를 영어로 "번역"하게 된다. 이 버튼은 둘을 한 번에 바꾼다.
+  // 마이크는 끄지 않고 음성 연결만 새로 연다(마이크를 다시 잡는 것보다 끊김이 짧다).
+  // 옛 연결에는 "전환"이라고 알려, 끊기 직전까지 들은 말과 대기 중인 번역을
+  // 이전 방향(예: 한→영)으로 마저 내보내게 한다.
+  function koEnDirection() {
+    const s = document.getElementById("source-lang-display").value;
+    const t = document.getElementById("target-lang-display").value;
+    if (s === "ko-KR" && t === "English") return "ko-en";
+    if (s === "en-US" && t === "Korean") return "en-ko";
+    return "other";
+  }
+
+  function updateKoEnButton() {
+    const b = document.getElementById("koen-btn");
+    if (!b) return;
+    const d = koEnDirection();
+    if (d === "ko-en") {
+      b.title = T("누르면 영어 → 한국어로 바뀝니다");
+      b.style.background = "#1f3a5a";
+    } else if (d === "en-ko") {
+      b.title = T("누르면 한국어 → 영어로 바뀝니다");
+      b.style.background = "#4a2d5a";
+    } else {
+      b.title = T("누르면 한국어 ↔ 영어로 바뀝니다");
+      b.style.background = "";
+    }
+  }
+
+  function switchKoEn() {
+    const src = document.getElementById("source-lang-display");
+    const tgt = document.getElementById("target-lang-display");
+    const oldTarget = tgt.value;
+    const toEnKo = koEnDirection() !== "en-ko";
+    src.value = toEnKo ? "en-US" : "ko-KR";
+    tgt.value = toEnKo ? "Korean" : "English";
+    updateKoEnButton();
+    if (isListening && audioWS) {
+      const old = audioWS;
+      audioWS = null;
+      old.onclose = null;           // 끊김으로 보고 다시 붙지 않도록
+      try {
+        if (old.readyState === 1) old.send(JSON.stringify({ type: "switch", target: oldTarget }));
+        old.close();
+      } catch (e) {}
+    }
+    applySettings();                // 송출 언어 (서버 settings.target_lang)
+    if (isListening) openAudioSocket(true);   // 새 원어로 다시 연결 (마이크는 그대로)
+  }
+
   function onSourceLangChange() {
+    updateKoEnButton();
     if (isListening) {
       stopMic();
       setTimeout(() => startMic(), 400);
@@ -1549,7 +1637,11 @@
   "문법·숫자 문제 — 대응표로는 해결되지 않습니다": "Grammar/number issue — a map entry won't fix this",
   "문장이 길어 대응표에는 넣지 않습니다 — 눈으로만 확인하세요": "Too long for the map — just note it",
   "근거를 확인하지 못했습니다 — 직접 들어보고 판단하세요": "Evidence not verified — listen and judge yourself",
-  "이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다.": "This clears this week's entries. The fixed map stays."
+  "이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다.": "This clears this week's entries. The fixed map stays.",
+  "한 번 더 누르면 삭제": "Tap again to delete",
+  "누르면 영어 → 한국어로 바뀝니다": "Switch to English → Korean",
+  "누르면 한국어 → 영어로 바뀝니다": "Switch to Korean → English",
+  "누르면 한국어 ↔ 영어로 바뀝니다": "Switch between Korean and English"
 };
   const I18N_SKIP = ["input-preview", "output-preview", "mapping-list",
                      "mapping-weekly-list", "review-list", "qr-link",
