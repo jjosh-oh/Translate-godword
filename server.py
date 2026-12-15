@@ -542,6 +542,14 @@ def translate_and_stream(text: str, target_lang: str, source_lang: str, is_prima
         f"a Bible verse), translate only that fragment; do NOT finish the verse or add the rest. "
         f"No explanations or commentary."
     )
+    if target_lang == "Korean":
+        # 영→한: 회중에게 하는 "you"를 「당신」으로 옮긴 것이 섞였다(12/14 실측 13번 중 5번).
+        # 대상이 한국어일 때만 붙이므로 한→영 지시문은 그대로다.
+        base_instruction += (
+            " This is a sermon to a congregation: when 'you' addresses the listeners, translate it as "
+            "'여러분' (never '당신'), and use the formal polite sermon style (합니다/습니다체), "
+            "except inside quoted dialogue."
+        )
 
     # 번역 대응표가 있으면 프롬프트에 추가
     mapping_text = ""
@@ -719,6 +727,10 @@ secondary_jobs = queue.Queue()
 # 음성 세션 관리: 마이크를 끄면 세션이 바뀌어 대기 중 번역이 폐기됨
 _current_session = 0
 _session_lock = threading.Lock()
+# 한국어↔영어 스위치로 끝난 세션들. 새 세션이 시작돼도 이 세션들의 대기 번역은
+# 버리지 않고 끝까지 내보낸다(전환 직전 설교자의 마지막 문장이 사라지지 않게).
+# 마이크를 끄거나(송출 종료 포함) 연결이 끊겨 끝나면 비운다 — 그때는 지금처럼 버린다.
+_kept_sessions = set()
 
 
 def _run_job(job, is_primary):
@@ -726,12 +738,32 @@ def _run_job(job, is_primary):
     # 세션이 유효한 경우에만 번역 (None이면 수동 입력 → 항상 실행)
     if session is not None:
         with _session_lock:
-            if session != _current_session:
+            if session != _current_session and session not in _kept_sessions:
                 return  # 마이크가 꺼진 뒤의 오래된 작업 → 폐기
     try:
-        translate_and_stream(text, target_lang, source_lang, is_primary, context)
+        if target_lang == source_lang:
+            # 원어와 같은 언어를 고른 휴대폰(예: 영어 순서에 English)에는 번역하지 않고
+            # 원문을 그대로 보낸다. 번역하면 요금이 들고 원문과 조금 다른 문장이 나간다.
+            _passthrough(text, target_lang, is_primary)
+        else:
+            translate_and_stream(text, target_lang, source_lang, is_primary, context)
     except Exception as e:
         print("번역 오류:", e)
+
+
+def _passthrough(text, lang, is_primary):
+    """번역 없이 원문을 그 언어 구독자에게 그대로 보낸다 (음성은 만들지 않는다 —
+    설교자의 목소리를 직접 듣고 있으므로)."""
+    global last_output
+    hub.publish(lang, "__clear__", is_primary)
+    hub.publish(lang, text, is_primary)
+    hub.publish(lang, "__done__", is_primary)
+    if is_primary:
+        operator_queue.put(("output_clear", ""))
+        operator_queue.put(("output_chunk", text))
+        last_output = text
+        _log_translation(text, text + "  (원문 그대로)")
+        operator_queue.put(("done", ""))
 
 
 def _primary_worker():
@@ -774,14 +806,18 @@ def reset_context():
         _recent_src.clear()
 
 
-def enqueue_translation(text, source_lang, session=None):
+def enqueue_translation(text, source_lang, session=None, primary=None, remember=True):
     """대표 언어 + 현재 셀폰이 구독한 언어들로 번역을 예약.
-    아무도 안 고른 언어는 큐에 들어가지 않으므로 비용이 발생하지 않는다."""
-    primary = settings["target_lang"]
+    아무도 안 고른 언어는 큐에 들어가지 않으므로 비용이 발생하지 않는다.
+    primary를 주면 그 언어를 대표 언어로 쓴다(스위치 직후 옛 방향으로 마저 보낼 때).
+    remember=False면 문맥에 남기지 않는다(다른 언어 문장이 새 방향의 문맥에 섞이지 않게)."""
+    if primary is None:
+        primary = settings["target_lang"]
     # 이번 문장 '이전'까지의 문맥을 계산한 뒤, 현재 문장을 기록
     with _recent_lock:
         context = " ".join(_recent_src)
-        _recent_src.append(text)
+        if remember:
+            _recent_src.append(text)
     primary_jobs.put((text, primary, source_lang, session, context))
     for lang in hub.active_languages():
         if lang != primary:
@@ -993,6 +1029,51 @@ _SENT_SPLIT = re.compile(r'(?<=[\.\?\!。？！…])\s*')
 def split_sentences(t):
     """문장부호 뒤에서 자른다. 부호는 앞 문장에 포함해 반환."""
     return [p for p in _SENT_SPLIT.split(t) if p.strip()]
+
+
+class FragmentJoiner:
+    """원어가 영어일 때만 쓴다. 말이 쉬어서 문장 중간에 끊긴 조각을 다음 말과 붙인다.
+
+    인식기는 설교자가 잠깐 쉬면 그 자리에서 말이 끝났다고 알린다(speech_end).
+    영어는 문장 중간에서도 자주 쉬어서, 거기서 끊긴 조각을 그대로 번역하면 한국어는
+    동사가 맨 끝이라 뜻이 틀어진다(실측 12/14: "There was no" → 「거기에는 없었습니다」).
+    그래서 쉼에서 끊겼고 마침표로 끝나지 않은 조각은 WAIT초까지 붙잡아 두었다가
+    다음 문장이 오면 앞에 붙여 한 문장으로 보낸다. 안 오면 그대로 혼자 보낸다.
+    실측(7분 영어 설교): 마침표 없는 조각 28 → 16, 12개가 온전한 문장이 됨.
+    한국어 원어에는 쓰지 않는다 — 한→영은 지금까지대로 동작해야 한다.
+    """
+    WAIT = 5.0
+    _END = re.compile(r"[.?!…][\"'”’)\]]*$")
+
+    def __init__(self):
+        self.pending = None
+        self.since = 0.0
+
+    def push(self, s, from_pause, now):
+        """문장 하나를 받아 지금 보낼 문장 목록을 돌려준다."""
+        out = []
+        if self.pending is not None:
+            if now - self.since > self.WAIT:
+                out.append(self.pending)
+            else:
+                s = self.pending + " " + s
+            self.pending = None
+        if from_pause and not self._END.search(s.strip()):
+            self.pending, self.since = s, now
+        else:
+            out.append(s)
+        return out
+
+    def tick(self, now):
+        """시간이 다 된 조각을 내보낸다 (다음 말이 안 올 때)."""
+        if self.pending is not None and now - self.since >= self.WAIT:
+            s, self.pending = self.pending, None
+            return [s]
+        return []
+
+    def flush(self):
+        s, self.pending = self.pending, None
+        return [s] if s else []
 
 
 class Segmenter:
@@ -1569,6 +1650,8 @@ def audio_socket(ws):
 
     audio_q = queue.Queue()
     stop_flag = {"stop": False}
+    # 한국어↔영어 스위치로 닫히는가. pin = 그때 옛 방향의 송출 언어(브라우저가 알려 줌)
+    switch = {"on": False, "pin": None, "sess": None}
 
     # 브라우저 → 오디오 수신 스레드
     def receiver():
@@ -1579,6 +1662,21 @@ def audio_socket(ws):
                 data = ws.receive()
                 if data is None:
                     break
+                if isinstance(data, str):
+                    # 운영자 화면의 스위치: 곧 닫히니 남은 말·번역을 버리지 말라는 알림
+                    try:
+                        msg = json.loads(data)
+                    except Exception:
+                        msg = {}
+                    if msg.get("type") == "switch":
+                        switch["pin"] = msg.get("target") or target_lang
+                        switch["on"] = True
+                        with _session_lock:
+                            if switch["sess"] is not None:
+                                _kept_sessions.add(switch["sess"])
+                        _log_diag("ko_en_switch", "한국어↔영어 전환 (%s → 다음 방향)"
+                                  % source_name, min_gap=0)
+                    continue
                 if isinstance(data, (bytes, bytearray)):
                     now = _t.time()
                     # 브라우저에서 음성이 끊겼는가 (한 조각 ≈ 0.085초 간격이 정상)
@@ -1607,6 +1705,7 @@ def audio_socket(ws):
     with _session_lock:
         _current_session += 1
         my_session = _current_session
+        switch["sess"] = my_session
     reset_context()   # 새 마이크 세션: 이전 발화 문맥 초기화
 
     import time as _time
@@ -1656,7 +1755,35 @@ def audio_socket(ws):
         # 그래서 인식 칸에 완성 문장이 영영 안 쌓이고 '진행 중' 줄만 보였다.
         # 여기서 보내면 어느 엔진이든 번역 칸과 같은 단위로 쌓인다.
         operator_queue.put(("input", s))
-        enqueue_translation(s, source_name, my_session)
+        if switch["on"]:
+            # 스위치로 닫히는 중: 옛 방향(예: 한→영)으로 마저 보내고 새 방향 문맥엔 남기지 않는다
+            enqueue_translation(s, source_name, my_session, primary=switch["pin"], remember=False)
+        else:
+            enqueue_translation(s, source_name, my_session)
+
+    # 원어가 영어일 때만 쉼에서 끊긴 조각을 다음 말과 붙인다 (FragmentJoiner 참고).
+    # 한국어 원어는 joiner가 None이라 지금까지와 똑같이 바로 send한다.
+    joiner = FragmentJoiner() if source_name == "English" else None
+    join_lock = threading.Lock()
+
+    def emit(sents, from_pause):
+        if joiner is None:
+            for s in sents:
+                send(s)
+            return
+        with join_lock:
+            for s0 in sents:
+                for s in joiner.push(s0, from_pause, _time.time()):
+                    send(s)
+
+    if joiner is not None:
+        def ticker():
+            while not stop_flag["stop"]:
+                _time.sleep(0.5)
+                with join_lock:
+                    for s in joiner.tick(_time.time()):
+                        send(s)
+        threading.Thread(target=ticker, daemon=True).start()
 
     seg = Segmenter(_time.time())
     for kind, text in events:
@@ -1666,24 +1793,33 @@ def audio_socket(ws):
             # 스트림이 바뀌면 이어 쓸 수 없다.
             seg = Segmenter(now)
         elif kind == "speech_end":
-            for s in seg.on_speech_end(now):
-                send(s)
+            emit(seg.on_speech_end(now), True)
         elif kind == "final":
             # 인식 칸으로는 send()가 문장 단위로 보낸다. 여기서 또 보내면
             # V1에서 같은 내용이 두 번 뜬다.
-            for s in seg.on_final(text, now):
-                send(s)
+            emit(seg.on_final(text, now), False)
         elif kind == "interim":
             operator_queue.put(("interim", text.strip()))
-            for s in seg.on_interim(text, now):
-                send(s)
+            emit(seg.on_interim(text, now), False)
         elif kind == "error":
             operator_queue.put(("stt_error", text))
+
+    # 스위치로 닫힌 경우: 끊기 직전까지 들은 말을 마저 문장으로 내보낸다
+    if switch["on"]:
+        emit(seg.on_speech_end(_time.time()), True)
+
+    # 붙잡아 둔 조각이 있으면 세션을 닫기 전에 내보낸다
+    if joiner is not None:
+        with join_lock:
+            for s in joiner.flush():
+                send(s)
 
     # 마이크 종료: 이 세션을 무효화해 대기 중인 번역 작업을 폐기
     with _session_lock:
         if _current_session == my_session:
             _current_session += 1
+        if not switch["on"]:
+            _kept_sessions.clear()   # 마이크를 끄면 남은 번역은 지금처럼 모두 버린다
 
 
 @app.route("/translate", methods=["POST"])

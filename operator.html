@@ -430,7 +430,7 @@
           <option value="de-DE">독일어 (Deutsch)</option>
         </select>
         <span>→</span>
-        <select id="target-lang-display" onchange="applySettings()">
+        <select id="target-lang-display" onchange="applySettings(); updateKoEnButton()">
           <option value="English">영어 (English)</option>
           <option value="Korean">한국어</option>
           <option value="Japanese">일본어 (日本語)</option>
@@ -453,6 +453,9 @@
     <!-- 송출 제어 -->
     <div class="card" id="card-broadcast">
       <div class="card-title">송출 제어</div>
+      <!-- 한국어 ↔ 영어 스위치: 원어와 송출 언어를 한 번에 바꾼다 (성탄예배처럼 번갈아 말할 때) -->
+      <button class="btn btn-gray" id="koen-btn" onclick="switchKoEn()"
+              style="width:100%; margin-bottom:10px; font-size:15px; padding:10px; font-weight:600;">🔁 한국어 ↔ 영어</button>
       <div class="controls-row">
         <button class="btn btn-start" id="start-btn" onclick="startBroadcast()">▶ 송출 창 열기</button>
         <button class="btn btn-gray" id="mic-btn" onclick="toggleMic()" disabled>🎤 마이크 시작</button>
@@ -722,6 +725,7 @@
     document.getElementById("delay").value = s.delay;
     document.getElementById("delay-val").textContent = s.delay + "s";
     document.getElementById("target-lang-display").value = s.target_lang;
+    updateKoEnButton();
     if (s.stt_engine) document.getElementById("stt-engine").value = s.stt_engine;
     if ("voice" in s) document.getElementById("voice-toggle").checked = !!s.voice;
   }
@@ -1482,7 +1486,59 @@
     setCardState("card-preview", null);
   }
 
+  // ── 한국어 ↔ 영어 스위치 ──
+  // 원어(마이크)와 송출 언어는 선택 상자가 따로라 둘 다 바꿔야 한다. 하나를 빠뜨리면
+  // 영어를 영어로 "번역"하게 된다. 이 버튼은 둘을 한 번에 바꾼다.
+  // 마이크는 끄지 않고 음성 연결만 새로 연다(마이크를 다시 잡는 것보다 끊김이 짧다).
+  // 옛 연결에는 "전환"이라고 알려, 끊기 직전까지 들은 말과 대기 중인 번역을
+  // 이전 방향(예: 한→영)으로 마저 내보내게 한다.
+  function koEnDirection() {
+    const s = document.getElementById("source-lang-display").value;
+    const t = document.getElementById("target-lang-display").value;
+    if (s === "ko-KR" && t === "English") return "ko-en";
+    if (s === "en-US" && t === "Korean") return "en-ko";
+    return "other";
+  }
+
+  function updateKoEnButton() {
+    const b = document.getElementById("koen-btn");
+    if (!b) return;
+    const d = koEnDirection();
+    if (d === "ko-en") {
+      b.textContent = T("🔁 지금: 한국어 → 영어  ·  누르면 영어 → 한국어");
+      b.style.background = "#1f3a5a";
+    } else if (d === "en-ko") {
+      b.textContent = T("🔁 지금: 영어 → 한국어  ·  누르면 한국어 → 영어");
+      b.style.background = "#4a2d5a";
+    } else {
+      b.textContent = T("🔁 한국어 ↔ 영어 (지금은 다른 언어 설정)");
+      b.style.background = "";
+    }
+  }
+
+  function switchKoEn() {
+    const src = document.getElementById("source-lang-display");
+    const tgt = document.getElementById("target-lang-display");
+    const oldTarget = tgt.value;
+    const toEnKo = koEnDirection() !== "en-ko";
+    src.value = toEnKo ? "en-US" : "ko-KR";
+    tgt.value = toEnKo ? "Korean" : "English";
+    updateKoEnButton();
+    if (isListening && audioWS) {
+      const old = audioWS;
+      audioWS = null;
+      old.onclose = null;           // 끊김으로 보고 다시 붙지 않도록
+      try {
+        if (old.readyState === 1) old.send(JSON.stringify({ type: "switch", target: oldTarget }));
+        old.close();
+      } catch (e) {}
+    }
+    applySettings();                // 송출 언어 (서버 settings.target_lang)
+    if (isListening) openAudioSocket(true);   // 새 원어로 다시 연결 (마이크는 그대로)
+  }
+
   function onSourceLangChange() {
+    updateKoEnButton();
     if (isListening) {
       stopMic();
       setTimeout(() => startMic(), 400);
@@ -1580,7 +1636,10 @@
   "문장이 길어 대응표에는 넣지 않습니다 — 눈으로만 확인하세요": "Too long for the map — just note it",
   "근거를 확인하지 못했습니다 — 직접 들어보고 판단하세요": "Evidence not verified — listen and judge yourself",
   "이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다.": "This clears this week's entries. The fixed map stays.",
-  "한 번 더 누르면 삭제": "Tap again to delete"
+  "한 번 더 누르면 삭제": "Tap again to delete",
+  "🔁 지금: 한국어 → 영어  ·  누르면 영어 → 한국어": "🔁 Now: Korean → English  ·  tap for English → Korean",
+  "🔁 지금: 영어 → 한국어  ·  누르면 한국어 → 영어": "🔁 Now: English → Korean  ·  tap for Korean → English",
+  "🔁 한국어 ↔ 영어 (지금은 다른 언어 설정)": "🔁 Korean ↔ English (other languages set now)"
 };
   const I18N_SKIP = ["input-preview", "output-preview", "mapping-list",
                      "mapping-weekly-list", "review-list", "qr-link",
