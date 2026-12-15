@@ -429,7 +429,12 @@
           <option value="fr-FR">프랑스어 (Français)</option>
           <option value="de-DE">독일어 (Deutsch)</option>
         </select>
-        <span>→</span>
+        <!-- 한국어 ↔ 영어 바꾸기: 원어와 송출 언어를 한 번에 바꾼다 (성탄예배처럼 번갈아 말할 때) -->
+        <div style="display:flex; flex-direction:column; align-items:center; gap:2px;">
+          <button class="btn btn-gray" id="koen-btn" onclick="switchKoEn()" title="한국어 ↔ 영어 바꾸기"
+                  style="font-size:14px; padding:2px 9px; line-height:1.2;">⇄</button>
+          <span>→</span>
+        </div>
         <select id="target-lang-display" onchange="applySettings(); updateKoEnButton()">
           <option value="English">영어 (English)</option>
           <option value="Korean">한국어</option>
@@ -453,9 +458,6 @@
     <!-- 송출 제어 -->
     <div class="card" id="card-broadcast">
       <div class="card-title">송출 제어</div>
-      <!-- 한국어 ↔ 영어 스위치: 원어와 송출 언어를 한 번에 바꾼다 (성탄예배처럼 번갈아 말할 때) -->
-      <button class="btn btn-gray" id="koen-btn" onclick="switchKoEn()"
-              style="width:100%; margin-bottom:10px; font-size:15px; padding:10px; font-weight:600;">🔁 한국어 ↔ 영어</button>
       <div class="controls-row">
         <button class="btn btn-start" id="start-btn" onclick="startBroadcast()">▶ 송출 창 열기</button>
         <button class="btn btn-gray" id="mic-btn" onclick="toggleMic()" disabled>🎤 마이크 시작</button>
@@ -1505,13 +1507,13 @@
     if (!b) return;
     const d = koEnDirection();
     if (d === "ko-en") {
-      b.textContent = T("🔁 지금: 한국어 → 영어  ·  누르면 영어 → 한국어");
+      b.title = T("누르면 영어 → 한국어로 바뀝니다");
       b.style.background = "#1f3a5a";
     } else if (d === "en-ko") {
-      b.textContent = T("🔁 지금: 영어 → 한국어  ·  누르면 한국어 → 영어");
+      b.title = T("누르면 한국어 → 영어로 바뀝니다");
       b.style.background = "#4a2d5a";
     } else {
-      b.textContent = T("🔁 한국어 ↔ 영어 (지금은 다른 언어 설정)");
+      b.title = T("누르면 한국어 ↔ 영어로 바뀝니다");
       b.style.background = "";
     }
   }
@@ -1637,9 +1639,9 @@
   "근거를 확인하지 못했습니다 — 직접 들어보고 판단하세요": "Evidence not verified — listen and judge yourself",
   "이번 주 것을 모두 비웁니다. 고정 대응표는 그대로 남습니다.": "This clears this week's entries. The fixed map stays.",
   "한 번 더 누르면 삭제": "Tap again to delete",
-  "🔁 지금: 한국어 → 영어  ·  누르면 영어 → 한국어": "🔁 Now: Korean → English  ·  tap for English → Korean",
-  "🔁 지금: 영어 → 한국어  ·  누르면 한국어 → 영어": "🔁 Now: English → Korean  ·  tap for Korean → English",
-  "🔁 한국어 ↔ 영어 (지금은 다른 언어 설정)": "🔁 Korean ↔ English (other languages set now)"
+  "누르면 영어 → 한국어로 바뀝니다": "Switch to English → Korean",
+  "누르면 한국어 → 영어로 바뀝니다": "Switch to Korean → English",
+  "누르면 한국어 ↔ 영어로 바뀝니다": "Switch between Korean and English"
 };
   const I18N_SKIP = ["input-preview", "output-preview", "mapping-list",
                      "mapping-weekly-list", "review-list", "qr-link",
