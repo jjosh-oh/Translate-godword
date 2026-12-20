@@ -560,7 +560,13 @@ def translate_and_stream(text: str, target_lang: str, source_lang: str, is_prima
         base_instruction += (
             " This is a sermon to a congregation: when 'you' addresses the listeners, translate it as "
             "'여러분' (never '당신'), and use the formal polite sermon style (합니다/습니다체), "
-            "except inside quoted dialogue."
+            "except inside quoted dialogue. "
+            # 12/19 전체 시험: 영접기도에서 하나님께 하는 "you"까지 「여러분」으로 나갔다
+            # (「여러분을 사랑하고 신뢰하는 법을 배우고 싶습니다」 등 4번).
+            "But when 'you' addresses God or Jesus (in a prayer, or a quoted prayer), translate it as "
+            "'주님' or '하나님' with honorifics — never '여러분' or '당신'. A prayer may continue "
+            "across several fragments: if the preceding context is a prayer to God, keep treating 'you' "
+            "as God."
         )
 
     # 번역 대응표가 있으면 프롬프트에 추가
