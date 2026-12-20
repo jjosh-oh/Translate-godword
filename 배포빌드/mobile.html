@@ -86,7 +86,11 @@
       flex-direction: column;
       justify-content: flex-end;
       padding: 20px 18px calc(20px + env(safe-area-inset-bottom));
-      gap: 14px;
+      /* 번역 문장 사이를 띄워 새 번역이 어디서 시작하는지 보이게 한다 (전: 14px) */
+      gap: calc(var(--base-size) * 0.9);
+      /* 맨 위에서 반쯤 밀려난 자막은 잘린 채 보이지 않게 흐리게 사라지게 한다 */
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 44px);
+      mask-image: linear-gradient(to bottom, transparent 0, #000 44px);
     }
 
     .line {
@@ -221,8 +225,26 @@
       subtitles.appendChild(div);
     }
 
-    // 넘치면 맨 위부터 제거
-    while (lines.length > 0 && subtitles.scrollHeight > subtitles.clientHeight) {
+    // 맨 위 자막이 화면 위로 '완전히' 밀려났을 때만 지운다 (display.html과 같은 방식).
+    // 예전 scrollHeight 비교는 아래부터 쌓는 이 상자에서 넘침을 잡지 못했고,
+    // 잡더라도 맨 위 자막을 통째로 지워 위에 빈자리가 생겼다(12/19 지적).
+    const MAX_LINES = 40;
+    while (lines.length > MAX_LINES) {
+      lines.shift();
+      subtitles.removeChild(subtitles.firstChild);
+    }
+    const cs = getComputedStyle(subtitles);
+    const gapPx = parseFloat(cs.rowGap || cs.gap) || 0;
+    const room = subtitles.clientHeight
+               - (parseFloat(cs.paddingTop) || 0)
+               - (parseFloat(cs.paddingBottom) || 0);
+    const used = () => {
+      let h = 0;
+      for (const k of subtitles.children) h += k.offsetHeight;
+      return h + gapPx * Math.max(0, subtitles.children.length - 1);
+    };
+    while (lines.length > 0 && subtitles.firstChild
+           && used() - room >= subtitles.firstChild.offsetHeight + gapPx) {
       lines.shift();
       subtitles.removeChild(subtitles.firstChild);
     }
