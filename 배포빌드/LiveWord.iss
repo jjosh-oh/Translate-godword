@@ -2,7 +2,7 @@
 ; 빌드: iscc LiveWord.iss
 
 #define AppName "LiveWord"
-#define AppVersion "1.8"
+#define AppVersion "1.9"
 #define AppPublisher "Church"
 #define AppExeName "LiveWord.exe"
 #define SourceDir "dist\LiveWord"
