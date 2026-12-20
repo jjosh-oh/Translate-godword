@@ -670,6 +670,12 @@ class OutputCleaner:
         r"awaiting (the )?text|no translatable",
         re.I)
     _WORDS = {"translated", "translation", "translate"}
+    # 번역 맨 앞에 대화 역할 이름 'assistant'가 붙어 나오는 경우가 있다
+    # ('assistant영원 전에…' 12/19, 'assistant it.' — 로그에서 2건, 짧은 조각에서).
+    # 정상 번역의 'Assistant pastor'(부목사)를 지우지 않도록 소문자만 보고,
+    # 원문에 그런 말이 있으면 손대지 않는다. 한글이 바로 붙어도 잡히게 \b 대신 [a-z] 검사.
+    _ROLE = re.compile(r"^\s*assistant(?![a-z])[:\s]*")
+    _ROLE_SRC = re.compile(r"assistant|어시스턴트|부목사|조수|보조|비서", re.I)
 
     def __init__(self, source_text):
         self.src = source_text or ""
@@ -681,10 +687,16 @@ class OutputCleaner:
     def _strip_tags(self, s):
         return self._TAG.sub("", s)
 
+    def _strip_role(self, s):
+        if self._ROLE_SRC.search(self.src):
+            return s
+        return self._ROLE.sub("", s, count=1)
+
     def feed(self, chunk):
         self.raw += chunk
         self.buf += chunk
         if not self.flowing:
+            self.buf = self._strip_role(self.buf)
             if len(self.buf) < self.HOLD or self._SUSPECT.search(self.buf):
                 return ""
             self.flowing = True
@@ -721,7 +733,7 @@ class OutputCleaner:
         if self.flowing:
             self.sent += rest
             return rest, False
-        whole = rest.strip()
+        whole = self._strip_role(rest).strip()
         if self.is_junk(whole):
             return "", True
         self.sent = whole
