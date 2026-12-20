@@ -289,8 +289,11 @@
      border-radius:10px; font-size:14px;">
   <strong>🎉 새 버전이 있습니다</strong>
   <span id="update-text" style="margin-left:8px;"></span>
+  <button class="btn" id="update-now" onclick="startUpdate(this)"
+     style="margin-left:10px; padding:4px 12px; font-size:13px;">지금 업데이트</button>
   <a id="update-link" href="#" target="_blank" rel="noopener"
      style="margin-left:10px; color:var(--accent); font-weight:600;">다운로드 →</a>
+  <span id="update-progress" style="margin-left:10px;"></span>
   <button onclick="document.getElementById('update-banner').style.display='none'"
      style="float:right; background:none; border:none; color:var(--text-3);
             cursor:pointer; font-size:16px;">✕</button>
@@ -1083,7 +1086,7 @@
   // 그동안 소리가 서버로 가지 않는다. 2026-12-13 1부 설교 중 대응표 17개를 지우는 2분 동안
   // "음성이 2초 동안 오지 않았습니다"가 8번 나고 자막이 끊겼다.
   // 대신 버튼을 한 번 누르면 "한 번 더 누르면 삭제"로 바뀌고, 4초 안에 다시 눌러야 지운다.
-  function armConfirm(btn, action) {
+  function armConfirm(btn, action, label) {
     if (btn.dataset.armed === "1") {
       clearTimeout(btn._armTimer);
       btn.dataset.armed = "";
@@ -1095,7 +1098,7 @@
     btn._armLabel = btn.textContent;
     btn._armBg = btn.style.background;
     btn.dataset.armed = "1";
-    btn.textContent = T("한 번 더 누르면 삭제");
+    btn.textContent = T(label || "한 번 더 누르면 삭제");
     btn.style.background = "#5a1f1f";
     btn._armTimer = setTimeout(function () {
       btn.dataset.armed = "";
@@ -1255,6 +1258,56 @@
       }
     } catch (e) {}
   })();
+
+  // 「지금 업데이트」: 두 번 눌러야 시작한다(confirm 창은 마이크를 멈추므로 쓰지 않는다).
+  // 서버가 받아서 확인한 뒤 스스로 꺼지고 설치하고 다시 켜진다. 이 창은 그동안 기다렸다가
+  // 서버가 돌아오면 새로 고친다.
+  function startUpdate(btn) {
+    armConfirm(btn, doUpdate, "한 번 더 누르면 업데이트");
+  }
+
+  function setUpdateMsg(text) {
+    document.getElementById("update-progress").textContent = text;
+  }
+
+  async function doUpdate() {
+    const btn = document.getElementById("update-now");
+    btn.disabled = true;
+    setUpdateMsg(T("확인 중…"));
+    try {
+      const r = await fetch("/do-update", {method: "POST"});
+      const d = await r.json();
+      if (!d.ok) { setUpdateMsg("⚠ " + d.error); btn.disabled = false; return; }
+    } catch (e) { setUpdateMsg("⚠ " + T("시작하지 못했습니다")); btn.disabled = false; return; }
+
+    let wentDown = false;
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      try {
+        const d = await (await fetch("/update-status", {cache: "no-store"})).json();
+        if (wentDown) {            // 꺼졌다가 다시 켜졌다 → 새 화면으로
+          clearInterval(timer);
+          setUpdateMsg(T("다시 켜졌습니다. 화면을 새로 고칩니다…"));
+          setTimeout(() => location.reload(), 1500);
+          return;
+        }
+        if (d.stage === "download") setUpdateMsg(T("받는 중…") + " " + d.pct + "%");
+        else if (d.stage === "install") setUpdateMsg(T("설치 중… 잠시 꺼졌다 다시 켜집니다"));
+        else if (d.stage === "error") {
+          clearInterval(timer);
+          setUpdateMsg("⚠ " + d.error);
+          btn.disabled = false;
+        }
+      } catch (e) {
+        wentDown = true;
+        setUpdateMsg(T("설치 중… 잠시 꺼졌다 다시 켜집니다"));
+        if (Date.now() - started > 180000) {
+          clearInterval(timer);
+          setUpdateMsg("⚠ " + T("다시 켜지지 않았습니다. LiveWord를 직접 켜 주십시오"));
+        }
+      }
+    }, 1000);
+  }
 
   function fullscreenDisplay() {
     if (displayWindow && !displayWindow.closed) {
@@ -1558,6 +1611,14 @@
   "출력 화면 / OBS 브라우저 소스 주소:": "Display / OBS browser source URL:",
   "🎉 새 버전이 있습니다": "🎉 A new version is available",
   "다운로드 →": "Download →",
+  "지금 업데이트": "Update now",
+  "한 번 더 누르면 업데이트": "Tap again to update",
+  "확인 중…": "Checking…",
+  "받는 중…": "Downloading…",
+  "설치 중… 잠시 꺼졌다 다시 켜집니다": "Installing… LiveWord will restart shortly",
+  "다시 켜졌습니다. 화면을 새로 고칩니다…": "Restarted. Reloading…",
+  "시작하지 못했습니다": "Could not start",
+  "다시 켜지지 않았습니다. LiveWord를 직접 켜 주십시오": "Did not restart. Please start LiveWord yourself",
   "오디오 입력 소스": "AUDIO INPUT",
   "마이크를 선택하세요...": "Select a microphone…",
   "🔄 새로고침": "🔄 Refresh",

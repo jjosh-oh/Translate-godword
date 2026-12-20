@@ -1921,7 +1921,9 @@ def audio_socket(ws):
         finally:
             stop_flag["stop"] = True
             audio_q.put(None)
+            _audio_conn_change(-1)
 
+    _audio_conn_change(+1)   # 「지금 업데이트」가 마이크가 켜져 있는지 본다
     recv_thread = threading.Thread(target=receiver, daemon=True)
     recv_thread.start()
 
@@ -2457,7 +2459,7 @@ def check_update():
     네트워크가 안 되거나 릴리스가 없으면 조용히 '최신'으로 응답(방해 금지)."""
     import urllib.request
     try:
-        req = urllib.request.Request(UPDATE_API, headers={"User-Agent": "LiveWord"})
+        req = urllib.request.Request(_UPDATE_TEST_API or UPDATE_API, headers={"User-Agent": "LiveWord"})
         with urllib.request.urlopen(req, timeout=5) as r:
             data = json.loads(r.read().decode("utf-8"))
         latest = str(data.get("tag_name", "")).lstrip("vV")
@@ -2468,6 +2470,197 @@ def check_update():
     except Exception:
         pass
     return jsonify(update=False, current=APP_VERSION)
+
+
+# ── 「지금 업데이트」 버튼 ──
+# 예전에는 띠의 링크로 릴리스 페이지를 열어 사람이 받고 설치했다. 교회 PC의 Edge가
+# 서명 없는 설치 파일을 「Keep anyway」를 찾아 눌러야 받게 해서(12/19) 쉽지 않았다.
+# 이제 프로그램이 직접 받아(브라우저 검사를 거치지 않음) 크기·지문을 확인하고,
+# 스스로 꺼진 뒤 조용히 설치하고 다시 켠다. 실패하면 지금 버전을 다시 켠다.
+# 마이크가 켜져 있으면(예배 중) 하지 않는다.
+# 마이크(/audio) 연결 수. 0이 아니면 예배 중일 수 있으니 업데이트하지 않는다.
+_audio_conns = 0
+_audio_conns_lock = threading.Lock()
+
+
+def _audio_conn_change(d):
+    global _audio_conns
+    with _audio_conns_lock:
+        _audio_conns = max(0, _audio_conns + d)
+
+
+_update_state = {"stage": "idle", "pct": 0, "error": "", "latest": ""}
+_update_lock = threading.Lock()
+# 가짜 릴리스로 시험할 때만 쓴다. 설정하면 받는 주소의 호스트 검사를 건너뛴다.
+_UPDATE_TEST_API = os.environ.get("LIVEWORD_UPDATE_API", "").strip()
+_UPDATE_HOSTS = ("github.com", "objects.githubusercontent.com",
+                 "release-assets.githubusercontent.com")
+_UPDATE_DIR = os.path.join(os.environ.get("TEMP", APP_DIR), "LiveWord_update")
+_UPDATE_RESULT = os.path.join(_UPDATE_DIR, "result.txt")
+
+
+def _update_set(**kw):
+    with _update_lock:
+        _update_state.update(kw)
+
+
+def _update_fail(msg):
+    _update_set(stage="error", error=msg)
+    _log_diag("update", "업데이트 실패: %s" % msg, min_gap=0)
+
+
+def _update_fetch_release():
+    """최신 릴리스에서 (버전, 설치 파일 정보)를 꺼낸다."""
+    import urllib.request
+    req = urllib.request.Request(_UPDATE_TEST_API or UPDATE_API,
+                                 headers={"User-Agent": "LiveWord"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    latest = str(data.get("tag_name", "")).lstrip("vV")
+    asset = None
+    for a in data.get("assets") or []:
+        name = a.get("name", "")
+        if name.startswith("LiveWord_Setup") and name.lower().endswith(".exe"):
+            asset = a
+            break
+    return latest, asset
+
+
+def _update_download(asset, dest, progress=None):
+    """설치 파일을 받아 크기·지문(sha256)·실행 파일 머리(MZ)를 확인한다.
+    맞지 않으면 지우고 ValueError."""
+    import urllib.request, urllib.parse, hashlib
+    url = asset.get("browser_download_url", "")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not _UPDATE_TEST_API and (not url.startswith("https://") or host not in _UPDATE_HOSTS):
+        raise ValueError("받는 주소가 GitHub가 아닙니다: %s" % host)
+    size = int(asset.get("size") or 0)
+    digest = str(asset.get("digest") or "")
+    want_sha = digest[7:].lower() if digest.startswith("sha256:") else ""
+    h = hashlib.sha256()
+    got = 0
+    req = urllib.request.Request(url, headers={"User-Agent": "LiveWord"})
+    with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
+        while True:
+            chunk = r.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            h.update(chunk)
+            got += len(chunk)
+            if progress and size:
+                progress(min(99, got * 100 // size))
+    try:
+        if size and got != size:
+            raise ValueError("크기가 다릅니다 (%d / %d)" % (got, size))
+        if want_sha and h.hexdigest() != want_sha:
+            raise ValueError("지문(sha256)이 다릅니다")
+        with open(dest, "rb") as f:
+            if f.read(2) != b"MZ":
+                raise ValueError("실행 파일이 아닙니다")
+    except ValueError:
+        try:
+            os.remove(dest)
+        except Exception:
+            pass
+        raise
+    return bool(want_sha)
+
+
+def _update_launch(setup_path, latest):
+    """이 프로그램이 꺼지기를 기다렸다가 설치하고 다시 켜는 PowerShell을 띄운다.
+    설치가 실패해도 LiveWord는 다시 켠다(예배 직전에 프로그램이 없는 일이 없게)."""
+    import subprocess, base64
+    exe = sys.executable
+    app_dir = os.path.dirname(exe)
+    ngrok = os.path.join(app_dir, "ngrok.exe")
+
+    def q(s):   # PowerShell 작은따옴표 문자열
+        return "'" + str(s).replace("'", "''") + "'"
+
+    script = "\n".join([
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        "Wait-Process -Id %d -Timeout 30" % os.getpid(),
+        # 설치 폴더의 ngrok.exe가 켜져 있으면 덮어쓰지 못한다
+        "Get-Process ngrok | Where-Object { $_.Path -eq %s } | Stop-Process -Force" % q(ngrok),
+        "Start-Sleep -Seconds 1",
+        "$p = Start-Process -FilePath %s -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'"
+        " -Wait -PassThru" % q(setup_path),
+        "Set-Content -Path %s -Value (%s + ' ' + $p.ExitCode) -Encoding ASCII"
+        % (q(_UPDATE_RESULT), q(latest)),
+        "$env:LIVEWORD_AFTER_UPDATE = '1'",
+        "Start-Process -FilePath %s -WorkingDirectory %s" % (q(exe), q(app_dir)),
+    ])
+    enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+           "-WindowStyle", "Hidden", "-EncodedCommand", enc]
+    # DETACHED_PROCESS(콘솔 없음)로 띄우면 PowerShell이 아무것도 못 하고 끝난다(12/19 시험).
+    # 창만 숨기고(CREATE_NO_WINDOW), 새 프로세스 묶음으로 띄운다. 작업 묶음(job)에서
+    # 벗어나기를 먼저 해 보고, 막혀 있으면 그냥 띄운다.
+    base = 0x08000000 | 0x00000200   # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(cmd, creationflags=base | 0x01000000, close_fds=True)  # BREAKAWAY_FROM_JOB
+    except OSError:
+        subprocess.Popen(cmd, creationflags=base, close_fds=True)
+
+
+def _update_worker():
+    import time as _t
+    try:
+        _update_set(stage="check", pct=0, error="")
+        latest, asset = _update_fetch_release()
+        if not latest or _vtuple(latest) <= _vtuple(APP_VERSION):
+            return _update_fail("이미 최신 버전입니다 (%s)" % APP_VERSION)
+        if not asset:
+            return _update_fail("릴리스에 설치 파일(.exe)이 없습니다")
+        _update_set(stage="download", latest=latest)
+        os.makedirs(_UPDATE_DIR, exist_ok=True)
+        dest = os.path.join(_UPDATE_DIR, "LiveWord_Setup_v%s.exe" % latest)
+        checked = _update_download(asset, dest, lambda p: _update_set(pct=p))
+        if _audio_conns > 0:
+            return _update_fail("마이크가 켜져 있어 멈췄습니다. 마이크를 끈 뒤 다시 누르십시오")
+        _update_set(stage="install", pct=100)
+        _log_diag("update", "업데이트 시작: %s → %s (지문 확인 %s)"
+                  % (APP_VERSION, latest, "함" if checked else "없음, 크기만"), min_gap=0)
+        _update_launch(dest, latest)
+        _t.sleep(1.5)   # 화면이 '설치 중'을 한 번 읽어 가도록
+        os._exit(0)
+    except Exception as e:
+        _update_fail(str(e) or e.__class__.__name__)
+
+
+@app.route("/do-update", methods=["POST"])
+def do_update():
+    if not getattr(sys, "frozen", False):
+        return jsonify(ok=False, error="설치된 프로그램에서만 쓸 수 있습니다")
+    if _audio_conns > 0:
+        return jsonify(ok=False, error="마이크가 켜져 있습니다. 마이크를 끈 뒤 누르십시오")
+    with _update_lock:
+        if _update_state["stage"] in ("check", "download", "install"):
+            return jsonify(ok=True)
+        _update_state.update(stage="check", pct=0, error="")
+    threading.Thread(target=_update_worker, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.route("/update-status")
+def update_status():
+    with _update_lock:
+        return jsonify(dict(_update_state, current=APP_VERSION))
+
+
+def _update_report_result():
+    """업데이트로 다시 켜졌으면 설치 결과를 로그에 남긴다."""
+    try:
+        if os.path.exists(_UPDATE_RESULT):
+            with open(_UPDATE_RESULT, encoding="ascii", errors="ignore") as f:
+                parts = f.read().split()
+            os.remove(_UPDATE_RESULT)
+            ver, code = (parts + ["?", "?"])[:2]
+            _log_diag("update", "업데이트 설치 끝: %s (설치 결과 %s, 지금 버전 %s)"
+                      % (ver, "정상" if code == "0" else "코드 " + code, APP_VERSION), min_gap=0)
+    except Exception:
+        pass
 
 
 @app.route("/settings", methods=["GET", "POST"])
@@ -2798,5 +2991,7 @@ if __name__ == "__main__":
     print("  설정 화면:       http://localhost:5000/setup")
     print("  운영자 대시보드: http://localhost:5000/operator")
     print("=" * 50)
-    threading.Thread(target=_open_browser, daemon=True).start()
+    _update_report_result()
+    if not os.environ.pop("LIVEWORD_AFTER_UPDATE", ""):
+        threading.Thread(target=_open_browser, daemon=True).start()
     app.run(host="0.0.0.0", port=5000, threaded=True)
