@@ -670,6 +670,12 @@ class OutputCleaner:
         r"awaiting (the )?text|no translatable",
         re.I)
     _WORDS = {"translated", "translation", "translate"}
+    # 번역 맨 앞에 대화 역할 이름 'assistant'가 붙어 나오는 경우가 있다
+    # ('assistant영원 전에…' 12/19, 'assistant it.' — 로그에서 2건, 짧은 조각에서).
+    # 정상 번역의 'Assistant pastor'(부목사)를 지우지 않도록 소문자만 보고,
+    # 원문에 그런 말이 있으면 손대지 않는다. 한글이 바로 붙어도 잡히게 \b 대신 [a-z] 검사.
+    _ROLE = re.compile(r"^\s*assistant(?![a-z])[:\s]*")
+    _ROLE_SRC = re.compile(r"assistant|어시스턴트|부목사|조수|보조|비서", re.I)
 
     def __init__(self, source_text):
         self.src = source_text or ""
@@ -681,10 +687,16 @@ class OutputCleaner:
     def _strip_tags(self, s):
         return self._TAG.sub("", s)
 
+    def _strip_role(self, s):
+        if self._ROLE_SRC.search(self.src):
+            return s
+        return self._ROLE.sub("", s, count=1)
+
     def feed(self, chunk):
         self.raw += chunk
         self.buf += chunk
         if not self.flowing:
+            self.buf = self._strip_role(self.buf)
             if len(self.buf) < self.HOLD or self._SUSPECT.search(self.buf):
                 return ""
             self.flowing = True
@@ -721,7 +733,7 @@ class OutputCleaner:
         if self.flowing:
             self.sent += rest
             return rest, False
-        whole = rest.strip()
+        whole = self._strip_role(rest).strip()
         if self.is_junk(whole):
             return "", True
         self.sent = whole
@@ -750,7 +762,13 @@ def translate_and_stream(text: str, target_lang: str, source_lang: str, is_prima
         base_instruction += (
             " This is a sermon to a congregation: when 'you' addresses the listeners, translate it as "
             "'여러분' (never '당신'), and use the formal polite sermon style (합니다/습니다체), "
-            "except inside quoted dialogue."
+            "except inside quoted dialogue. "
+            # 12/19 전체 시험: 영접기도에서 하나님께 하는 "you"까지 「여러분」으로 나갔다
+            # (「여러분을 사랑하고 신뢰하는 법을 배우고 싶습니다」 등 4번).
+            "But when 'you' addresses God or Jesus (in a prayer, or a quoted prayer), translate it as "
+            "'주님' or '하나님' with honorifics — never '여러분' or '당신'. A prayer may continue "
+            "across several fragments: if the preceding context is a prayer to God, keep treating 'you' "
+            "as God."
         )
 
     # 번역 대응표가 있으면 프롬프트에 추가
