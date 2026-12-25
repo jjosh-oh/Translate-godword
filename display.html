@@ -32,8 +32,8 @@
       overflow: hidden;
       cursor: pointer;
       word-break: keep-all;
-      /* 번역 문장 사이를 반 줄쯤 띄워 새 번역이 어디서 시작하는지 보이게 한다 (전: 6px) */
-      gap: calc(var(--line-size, 3.5vw) * 0.6);
+      /* 자막 조각 사이는 좁게 둔다. 반 줄 간격은 문장이 끝난 뒤에만(.line.sent-start) */
+      gap: 6px;
       /* 맨 위에서 반쯤 밀려난 자막은 잘린 채 보이지 않게 흐리게 사라지게 한다 */
       -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 70px);
       mask-image: linear-gradient(to bottom, transparent 0, #000 70px);
@@ -50,6 +50,16 @@
       text-shadow: none !important;
       -webkit-text-stroke: 0;
       filter: none;
+    }
+
+    /* 앞 자막이 마침표·물음표 등으로 끝났을 때만 반 줄쯤 띄운다.
+       v1.10은 모든 조각 사이를 띄워서, 문장 중간에서 끊긴 조각마다 간격이 생겨
+       화면에 들어가는 통역 줄이 너무 줄었다(12/25 지적). */
+    .line.sent-start {
+      margin-top: calc(var(--line-size, 3.5vw) * 0.6 - 6px);
+    }
+    .line.sent-start:first-child {
+      margin-top: 0;
     }
 
     .line.current {
@@ -164,10 +174,13 @@
 
     display.innerHTML = "";
 
+    // 앞 자막이 문장을 끝냈는지 (마침표·물음표·느낌표, 뒤에 따옴표·괄호가 붙어도)
+    const endsSentence = (t) => /[.?!。？！…]["'”’」』)\]]*\s*$/.test(t || "");
+
     // 누적된 이전 줄들 (오래된 순)
-    lines.forEach((text) => {
+    lines.forEach((text, i) => {
       const div = document.createElement("div");
-      div.className = "line";
+      div.className = "line" + (i > 0 && endsSentence(lines[i - 1]) ? " sent-start" : "");
       div.textContent = text;
       display.appendChild(div);
     });
@@ -175,7 +188,8 @@
     // 현재 스트리밍 중인 줄
     if (streamingText) {
       const div = document.createElement("div");
-      div.className = "line current";
+      div.className = "line current"
+        + (lines.length > 0 && endsSentence(lines[lines.length - 1]) ? " sent-start" : "");
       div.textContent = streamingText;
       display.appendChild(div);
     }
@@ -196,21 +210,27 @@
       display.removeChild(display.firstChild);
     }
     const cs = getComputedStyle(display);
-    const gapPx = parseFloat(cs.gap) || 0;
     const room = display.clientHeight
                - (parseFloat(cs.paddingTop) || 0)
                - (parseFloat(cs.paddingBottom) || 0);
+    // 간격이 자막마다 다르므로(문장 끝 뒤만 넓음) 첫 자막 위~끝 자막 아래를 잰다
     const used = () => {
-      let h = 0;
-      for (const k of display.children) h += k.offsetHeight;
-      return h + gapPx * Math.max(0, display.children.length - 1);
+      const f = display.firstElementChild, l = display.lastElementChild;
+      if (!f) return 0;
+      return l.getBoundingClientRect().bottom - f.getBoundingClientRect().top;
+    };
+    // 첫 자막을 지우면 줄어드는 높이 = 첫 자막 위에서 둘째 자막 위까지
+    const firstStep = () => {
+      const f = display.children[0], s = display.children[1];
+      if (!f || !s) return Infinity;
+      return s.getBoundingClientRect().top - f.getBoundingClientRect().top;
     };
     // 맨 위 자막이 화면 위로 '완전히' 밀려났을 때만 지운다.
     // 예전에는 조금만 넘쳐도 맨 위 자막을 통째로 지워서, 그 자막이 여러 줄이면
     // 위에 그만큼 빈자리가 생겼다(12/19 지적: "윗부분을 비운 채로 올라간다").
     // 반쯤 밀려난 자막은 위로 넘쳐 잘리고, 위 끝의 흐림(mask)으로 가려진다.
     while (lines.length > 0 && display.firstChild
-           && used() - room >= display.firstChild.offsetHeight + gapPx) {
+           && used() - room >= firstStep()) {
       lines.shift();
       display.removeChild(display.firstChild);
     }
