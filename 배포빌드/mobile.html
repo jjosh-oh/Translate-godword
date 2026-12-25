@@ -86,8 +86,8 @@
       flex-direction: column;
       justify-content: flex-end;
       padding: 20px 18px calc(20px + env(safe-area-inset-bottom));
-      /* 번역 문장 사이를 띄워 새 번역이 어디서 시작하는지 보이게 한다 (전: 14px) */
-      gap: calc(var(--base-size) * 0.9);
+      /* 자막 조각 사이는 좁게 둔다. 넓은 간격은 문장이 끝난 뒤에만(.line.sent-start) */
+      gap: 6px;
       /* 맨 위에서 반쯤 밀려난 자막은 잘린 채 보이지 않게 흐리게 사라지게 한다 */
       -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 44px);
       mask-image: linear-gradient(to bottom, transparent 0, #000 44px);
@@ -103,6 +103,11 @@
     }
 
     .line.current { color: var(--text-color); }
+
+    /* 앞 자막이 마침표·물음표 등으로 끝났을 때만 넓게 띄운다(송출 화면과 같은 방식).
+       v1.10은 모든 조각 사이를 띄워 문장 중간에도 간격이 생겼다(12/25 지적). */
+    .line.sent-start { margin-top: calc(var(--base-size) * 0.9 - 6px); }
+    .line.sent-start:first-child { margin-top: 0; }
 
     #empty {
       margin: auto;
@@ -211,16 +216,20 @@
 
     subtitles.innerHTML = "";
 
-    lines.forEach((text) => {
+    // 앞 자막이 문장을 끝냈는지 (마침표·물음표·느낌표, 뒤에 따옴표·괄호가 붙어도)
+    const endsSentence = (t) => /[.?!。？！…]["'”’」』)\]]*\s*$/.test(t || "");
+
+    lines.forEach((text, i) => {
       const div = document.createElement("div");
-      div.className = "line";
+      div.className = "line" + (i > 0 && endsSentence(lines[i - 1]) ? " sent-start" : "");
       div.textContent = text;
       subtitles.appendChild(div);
     });
 
     if (streamingText) {
       const div = document.createElement("div");
-      div.className = "line current";
+      div.className = "line current"
+        + (lines.length > 0 && endsSentence(lines[lines.length - 1]) ? " sent-start" : "");
       div.textContent = streamingText;
       subtitles.appendChild(div);
     }
@@ -234,17 +243,23 @@
       subtitles.removeChild(subtitles.firstChild);
     }
     const cs = getComputedStyle(subtitles);
-    const gapPx = parseFloat(cs.rowGap || cs.gap) || 0;
     const room = subtitles.clientHeight
                - (parseFloat(cs.paddingTop) || 0)
                - (parseFloat(cs.paddingBottom) || 0);
+    // 간격이 자막마다 다르므로(문장 끝 뒤만 넓음) 첫 자막 위~끝 자막 아래를 잰다
     const used = () => {
-      let h = 0;
-      for (const k of subtitles.children) h += k.offsetHeight;
-      return h + gapPx * Math.max(0, subtitles.children.length - 1);
+      const f = subtitles.firstElementChild, l = subtitles.lastElementChild;
+      if (!f) return 0;
+      return l.getBoundingClientRect().bottom - f.getBoundingClientRect().top;
+    };
+    // 첫 자막을 지우면 줄어드는 높이 = 첫 자막 위에서 둘째 자막 위까지
+    const firstStep = () => {
+      const f = subtitles.children[0], s = subtitles.children[1];
+      if (!f || !s) return Infinity;
+      return s.getBoundingClientRect().top - f.getBoundingClientRect().top;
     };
     while (lines.length > 0 && subtitles.firstChild
-           && used() - room >= subtitles.firstChild.offsetHeight + gapPx) {
+           && used() - room >= firstStep()) {
       lines.shift();
       subtitles.removeChild(subtitles.firstChild);
     }
