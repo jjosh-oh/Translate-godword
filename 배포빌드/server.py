@@ -102,7 +102,7 @@ else:
     _cred_note = ""
 
 # 이 프로그램의 버전 — 새 버전 알림 비교 기준 (배포 시 함께 올림)
-APP_VERSION = "1.12"
+APP_VERSION = "1.13"
 UPDATE_API = "https://api.github.com/repos/jjosh-oh/Translate-godword/releases/latest"
 
 app = Flask(__name__)
@@ -402,6 +402,9 @@ hub = LangHub()
 # Shared display settings
 settings = {
     "font_size": 5,
+    # 프로프리젠터에 넣는 송출 화면(/?out=pp)만 따로 쓰는 글자 크기.
+    # OBS는 자체로 크기를 바꿀 수 있지만 프로프리젠터 웹 화면은 못 바꿔서 따로 둔다.
+    "pp_font_size": 5,
     "text_color": "#ffffff",
     "bg_color": "#000000",
     "delay": 0,
