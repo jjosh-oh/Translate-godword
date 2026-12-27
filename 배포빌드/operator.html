@@ -510,6 +510,11 @@
           <label>폰트 크기 <span class="value-display" id="font-size-val">5vw</span></label>
           <input type="range" id="font-size" min="2" max="12" step="0.5" value="5" oninput="updateFontSize(this.value)">
         </div>
+        <div class="setting-item" style="grid-column:1/-1">
+          <label title="프로프리젠터에 주소 http://127.0.0.1:5000/?out=pp 로 넣은 화면에만 적용됩니다">프로프리젠터 글자 크기 <span class="value-display" id="pp-font-size-val">5vw</span></label>
+          <input type="range" id="pp-font-size" min="2" max="12" step="0.5" value="5" oninput="updatePPFontSize(this.value)">
+          <div style="font-size:11px; color:#888; margin-top:4px;">프로프리젠터 주소: http://127.0.0.1:5000/?out=pp</div>
+        </div>
         <div class="setting-item">
           <label>글자색</label>
           <input type="color" id="text-color" value="#ffffff" onchange="applySettings()">
@@ -725,6 +730,10 @@
   function applyFromServer(s) {
     document.getElementById("font-size").value = s.font_size;
     document.getElementById("font-size-val").textContent = s.font_size + "vw";
+    if (s.pp_font_size) {
+      document.getElementById("pp-font-size").value = s.pp_font_size;
+      document.getElementById("pp-font-size-val").textContent = s.pp_font_size + "vw";
+    }
     document.getElementById("text-color").value = s.text_color;
     document.getElementById("bg-color").value = s.bg_color;
     document.getElementById("delay").value = s.delay;
@@ -749,6 +758,11 @@
     applySettings();
   }
 
+  function updatePPFontSize(val) {
+    document.getElementById("pp-font-size-val").textContent = val + "vw";
+    applySettings();
+  }
+
   function updateDelay(val) {
     document.getElementById("delay-val").textContent = val + "s";
     applySettings();
@@ -760,6 +774,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         font_size: parseFloat(document.getElementById("font-size").value),
+        pp_font_size: parseFloat(document.getElementById("pp-font-size").value),
         text_color: document.getElementById("text-color").value,
         bg_color: document.getElementById("bg-color").value,
         delay: parseInt(document.getElementById("delay").value),

@@ -39,6 +39,12 @@
       mask-image: linear-gradient(to bottom, transparent 0, #000 70px);
     }
 
+    /* 프로프리젠터용(?out=pp)은 위 끝을 흐리게 하지 않는다(12/27 요청) */
+    #display.pp {
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
+
     .line {
       font-size: var(--line-size, 3.5vw);
       font-weight: 400;
@@ -118,11 +124,16 @@
 
   // 운영자 대시보드 설정 적용 (글자색, 배경색, 폰트 크기)
   let baseFontSize = 5;
+  // 주소에 ?out=pp 를 붙여 연 화면(프로프리젠터용)은 운영자 화면의
+  // 「프로프리젠터 글자 크기」를 따른다. 그 밖(송출창·OBS)은 지금처럼 「폰트 크기」.
+  const isPP = new URLSearchParams(location.search).get("out") === "pp";
+  if (isPP) display.classList.add("pp");
   function applyDisplaySettings(s) {
     if (s.text_color) document.documentElement.style.setProperty("--text-color", s.text_color);
     if (s.bg_color) document.documentElement.style.setProperty("--bg-color", s.bg_color);
-    if (s.font_size) {
-      baseFontSize = parseFloat(s.font_size);
+    const size = isPP ? (s.pp_font_size || s.font_size) : s.font_size;
+    if (size) {
+      baseFontSize = parseFloat(size);
       document.documentElement.style.setProperty("--line-size", baseFontSize + "vw");
       renderLines(currentText);
     }

@@ -402,6 +402,9 @@ hub = LangHub()
 # Shared display settings
 settings = {
     "font_size": 5,
+    # 프로프리젠터에 넣는 송출 화면(/?out=pp)만 따로 쓰는 글자 크기.
+    # OBS는 자체로 크기를 바꿀 수 있지만 프로프리젠터 웹 화면은 못 바꿔서 따로 둔다.
+    "pp_font_size": 5,
     "text_color": "#ffffff",
     "bg_color": "#000000",
     "delay": 0,
